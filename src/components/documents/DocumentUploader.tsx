@@ -82,7 +82,7 @@ export function DocumentUploader({ sessionId, serviceId, requirementId, onDocume
             {t(`workflow.sample_${variant}`)}
           </Button>
         )}
-        {/birth-cert$|driving-birth$/.test(requirementId) && (
+        {/(?:birth-cert|birth|affidavit)$/.test(requirementId) && (
           <Button size="sm" variant="secondary" disabled={uploading || !consent}
             onClick={() => void analyze(new Blob([syntheticServicePdf(requirementId, 'inconsistent')], { type: 'application/pdf' }))}>
             {t('workflow.sample_inconsistent')}

@@ -441,11 +441,11 @@ export function calculateReadinessAssessment(params: {
   );
   const pendingRequirements = mandatoryResults.filter((r) => r.status === 'pending_review');
 
-  const mandatoryDocumentIds = new Set(mandatoryResults
-    .filter((r) => r.status === 'requirement_satisfied')
+  const comparableDocumentIds = new Set(validationResults
+    .filter((r) => r.status === 'requirement_satisfied' || r.status === 'manual_review_required')
     .map((r) => r.matchedDocumentId));
   const consistencyIssues = compareCrossDocumentConsistency(
-    documents.filter((document) => mandatoryDocumentIds.has(document.id))
+    documents.filter((document) => comparableDocumentIds.has(document.id))
   );
   const hasConsistencyErrors = consistencyIssues.some(
     (c) => c.status === 'potential_mismatch'

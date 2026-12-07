@@ -238,3 +238,45 @@ test('compareCrossDocumentConsistency does not treat an empty address as matchin
   const addrIssue = issues.find((i) => i.fieldKey === 'address');
   assert.equal(addrIssue?.status, 'manual_review_required');
 });
+
+test('calculateReadinessAssessment also checks consistency across optional and manual-review documents', () => {
+  const passport = MOCK_SERVICES[0];
+  const session = { ...INITIAL_APPLICATION_SESSIONS[0], eligibilityAnswers: { scopeConfirmed: 'yes', marriedName: 'no', includeProfession: 'no' } };
+  const mandatory = passport.requirements.find((item) => item.id === 'req-passport-nic')!;
+  const optionalBirth = { ...passport.requirements.find((item) => item.id === 'req-passport-birth-cert')!, mandatory: false };
+  const nicDoc = {
+    ...SYNTHETIC_PASSPORT_DOCUMENTS[2],
+    requirementId: 'req-passport-nic',
+    status: 'requirement_satisfied' as const,
+    analysis: {
+      ...SYNTHETIC_PASSPORT_DOCUMENTS[2].analysis!,
+      detectedType: 'National Identity Card (NIC)',
+      extractedFields: [
+        { key: 'fullName', label: 'Full name', value: 'Nimal Perera', confidence: 1, isSensitive: false },
+        { key: 'identificationNumber', label: 'NIC', value: '199413502418', confidence: 1, isSensitive: true },
+      ],
+    },
+  };
+  const optionalBirthDoc = {
+    ...SYNTHETIC_PASSPORT_DOCUMENTS[1],
+    requirementId: 'req-passport-birth-cert',
+    status: 'requirement_satisfied' as const,
+    analysis: {
+      ...SYNTHETIC_PASSPORT_DOCUMENTS[1].analysis!,
+      detectedType: 'Birth Certificate',
+      extractedFields: [
+        { key: 'fullName', label: 'Full name', value: 'Kamal Silva', confidence: 1, isSensitive: false },
+        { key: 'dateOfBirth', label: 'DOB', value: '1994-05-14', confidence: 1, isSensitive: false },
+      ],
+    },
+  };
+  const report = calculateReadinessAssessment({
+    reportId: 'opt-consistency',
+    service: { ...passport, requirements: [mandatory, optionalBirth] },
+    session,
+    documents: [nicDoc, optionalBirthDoc],
+  });
+  assert.equal(report.overallScore, 100);
+  assert.notEqual(report.status, 'ready_for_preparation');
+  assert.ok(report.consistencyIssues.some((c) => c.fieldKey === 'fullName' && c.status === 'potential_mismatch'));
+});
