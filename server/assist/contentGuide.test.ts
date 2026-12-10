@@ -1,13 +1,57 @@
 import { once } from 'node:events';
+import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../app';
 import { getConfig } from '../config';
 import type { Generate } from '../ai/gemini';
+import { getFormMap } from '../../src/data/forms';
+import { assistUniversalContent } from './contentGuide';
 
 const extensionOrigin = 'chrome-extension://abcdefghijklmnopabcdefghijklmnop';
 const tinyJpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(20), Buffer.from([0xff, 0xd9])]).toString('base64');
+
+test('exact bundled PDFs use the matching page of the form map without Gemini', async () => {
+  for (const id of ['k35a', 'passport-lost-complaint']) {
+    const map = (await getFormMap(id))!;
+    const bytes = await readFile(`public${map.file}`);
+    const pdfSha256 = createHash('sha256').update(bytes).digest('hex');
+    for (const { index } of map.pages) {
+      const result = await assistUniversalContent({
+        mode: 'pdf', page: { title: 'renamed.pdf', pageNumber: index + 1, pdfSha256 },
+      }, async () => assert.fail('No vision estimates for a mapped layout'));
+      assert.deepEqual(result.fields.map(({ id, box, geometry }) => ({ id, box, geometry })),
+        map.fields.filter((field) => field.page === index).map(({ id, box }) => ({ id, box, geometry: 'exact' })));
+    }
+  }
+});
+
+test('fillable PDFs use widget coordinates and a filename does not select a bundled map', async () => {
+  const box = [150, 180, 192, 480];
+  const result = await assistUniversalContent({
+    mode: 'pdf',
+    page: {
+      title: 'k35a.pdf',
+      pdfSha256: '0'.repeat(64),
+      pdfFields: [{ id: '12R', label: 'Surname', box }],
+    },
+  }, async ({ parts }) => {
+    assert.deepEqual(JSON.parse(parts[0].text!).pdfFields, [{ id: '12R', label: 'Surname', box }]);
+    const field = {
+      label: 'Surname', translatedLabel: 'Surname', pdfFieldId: '12R', box: [1, 2, 3, 4],
+      kind: 'text', required: true, whatToWrite: 'Enter your family name.', example: 'Perera', caution: '',
+    };
+    return {
+      contentType: 'pdf', title: 'Form', summary: '', keyPoints: [], steps: [], matchedServiceId: 'none',
+      fields: [field, { ...field, label: 'Duplicate' }],
+    };
+  });
+  assert.equal(result.fields.length, 1);
+  assert.deepEqual(result.fields[0].box, box);
+  assert.equal(result.fields[0].geometry, 'exact');
+});
 
 function startApp(t: test.TestContext, generate: Generate) {
   const server = createApp(getConfig({}), generate).listen(0, '127.0.0.1');

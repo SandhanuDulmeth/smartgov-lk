@@ -1,5 +1,6 @@
 import * as pdfjsLib from './lib/pdfjs/pdf.min.mjs';
 import { getSettings, languages, t } from './lib/i18n.js';
+import { pdfWidgetBox, snapPdfBox } from './lib/pdf-layout.js';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = chrome.runtime.getURL('lib/pdfjs/pdf.worker.min.mjs');
 
@@ -459,15 +460,18 @@ function attachPagePins(overlay, fields, docTitle) {
   for (const item of fields) {
     if (!item.box) continue;
     const [ymin, xmin, ymax, xmax] = item.box;
-    const boxEl = el('div', 'vbox');
+    const approximate = item.geometry === 'approximate';
+    const boxEl = el('div', approximate ? 'vbox approximate' : 'vbox');
     boxEl.style.left = `${(xmin / 10).toFixed(2)}%`;
     boxEl.style.top = `${(ymin / 10).toFixed(2)}%`;
-    boxEl.style.width = `${Math.max(1, (xmax - xmin) / 10).toFixed(2)}%`;
-    boxEl.style.height = `${Math.max(1, (ymax - ymin) / 10).toFixed(2)}%`;
+    boxEl.style.width = `${(xmax - xmin) / 10}%`;
+    boxEl.style.height = `${(ymax - ymin) / 10}%`;
 
-    const pin = el('button', 'pin', String(item.n));
+    const pin = el('button', approximate ? 'pin approximate' : 'pin', String(item.n));
     pin.type = 'button';
-    pin.setAttribute('aria-label', tr('pointLabel', { n: item.n }));
+    const markerLabel = tr(approximate ? 'approximatePointLabel' : 'pointLabel', { n: item.n });
+    pin.setAttribute('aria-label', markerLabel);
+    if (approximate) pin.title = markerLabel;
     pin.style.left = `${Math.max(1.5, Math.min(97, xmin / 10)).toFixed(2)}%`;
     pin.style.top = `${Math.max(1.5, Math.min(97, (ymin + ymax) / 20)).toFixed(2)}%`;
 
@@ -500,15 +504,15 @@ async function scanPageRange(session, startPage, endPage) {
     const pdfPage = await pdfDoc.getPage(pageNum);
     if (token !== scanToken) return;
     const baseVp = pdfPage.getViewport({ scale: 1 });
-    const renderScale = Math.max(2, 1500 / baseVp.width);
+    const renderScale = Math.min(1600 / baseVp.width, 2200 / baseVp.height);
     const viewport = pdfPage.getViewport({ scale: renderScale });
 
     const pageWrap = el('div', 'pdf-page');
     pageWrap.style.width = `${Math.round(baseWidth * zoomScale)}px`;
-    pageWrap.style.aspectRatio = `${baseVp.width} / ${baseVp.height}`;
     const canvas = document.createElement('canvas');
     canvas.width = Math.round(viewport.width);
     canvas.height = Math.round(viewport.height);
+    pageWrap.style.aspectRatio = `${canvas.width} / ${canvas.height}`;
     const overlay = el('div', 'page-overlay');
     const badge = el('span', 'page-badge', `${tr('pageLabel', { n: pageNum })} / ${totalPages}`);
     pageWrap.append(canvas, overlay, badge);
@@ -517,11 +521,18 @@ async function scanPageRange(session, startPage, endPage) {
     await pdfPage.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
     if (token !== scanToken) return;
 
-    let textSnippet = '';
-    try {
-      const textContent = await pdfPage.getTextContent();
-      textSnippet = textContent.items.map((it) => ('str' in it ? it.str : '')).join(' ').replace(/\s+/g, ' ').trim().slice(0, 8000);
-    } catch { /* scanned PDF without text layer */ }
+    const [textContent, annotations] = await Promise.all([
+      pdfPage.getTextContent().catch(() => null),
+      pdfPage.getAnnotations({ intent: 'display' }).catch(() => []),
+    ]);
+    if (token !== scanToken) return;
+    const textSnippet = textContent?.items.map((it) => ('str' in it ? it.str : '')).join(' ').replace(/\s+/g, ' ').trim().slice(0, 8000);
+    const pdfFields = annotations.flatMap((annotation) => {
+      if (annotation.subtype !== 'Widget' || annotation.pushButton || (annotation.annotationFlags & 35)) return [];
+      const box = pdfWidgetBox(annotation.rect, viewport);
+      if (!box) return [];
+      return [{ id: String(annotation.id).slice(0, 80), label: (annotation.alternativeText || annotation.fieldName || '').slice(0, 200), box }];
+    }).slice(0, 60);
 
     const image = canvasToJpegBase64(canvas);
     const response = await chrome.runtime.sendMessage({
@@ -537,6 +548,8 @@ async function scanPageRange(session, startPage, endPage) {
           ...(textSnippet ? { textSnippet } : {}),
           pageNumber: pageNum,
           totalPages,
+          pdfSha256: session.pdfSha256,
+          ...(pdfFields.length ? { pdfFields } : {}),
         },
         image,
       },
@@ -570,12 +583,17 @@ async function scanPageRange(session, startPage, endPage) {
     }
 
     const baseN = aggregated.fields.length;
-    const pageFields = (data.fields ?? []).map((f, idx) => ({
-      ...f,
-      id: `p${pageNum}_${f.id}_${baseN + idx}`,
-      n: baseN + idx + 1,
-      pageNumber: pageNum,
-    }));
+    let raster;
+    const pageFields = (data.fields ?? []).map((f, idx) => {
+      const field = { ...f, id: `p${pageNum}_${f.id}_${baseN + idx}`, n: baseN + idx + 1, pageNumber: pageNum };
+      if (!f.box || f.geometry === 'exact') return field;
+      if (f.kind !== 'section') {
+        raster ??= canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height);
+        const snapped = snapPdfBox(f.box, raster);
+        if (snapped) return { ...field, box: snapped };
+      }
+      return { ...field, geometry: 'approximate' };
+    });
     aggregated.fields.push(...pageFields);
     attachPagePins(overlay, pageFields, aggregated.title);
     session.nextPage = pageNum + 1;
@@ -629,7 +647,10 @@ async function loadAndScanPdf(pdfBytes) {
 
   // Copy bytes because PDF.js transfers the ArrayBuffer to its Web Worker.
   const copy = new Uint8Array(pdfBytes);
-  const pdfDoc = await pdfjsLib.getDocument({ data: copy }).promise;
+  const [pdfDoc, digest] = await Promise.all([
+    pdfjsLib.getDocument({ data: copy }).promise,
+    crypto.subtle.digest('SHA-256', pdfBytes),
+  ]);
   if (token !== scanToken) { void pdfDoc.destroy(); return; }
 
   let parsedHost = '';
@@ -638,6 +659,7 @@ async function loadAndScanPdf(pdfBytes) {
   activeSession = {
     token,
     pdfDoc,
+    pdfSha256: Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join(''),
     totalPages: pdfDoc.numPages,
     nextPage: 1,
     parsedHost,

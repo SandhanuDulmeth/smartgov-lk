@@ -54,6 +54,7 @@
       "resources": [
         "lib/formats.js",
         "lib/i18n.js",
+        "lib/pdf-layout.js",
         "lib/pdfjs/pdf.min.mjs",
         "lib/pdfjs/pdf.worker.min.mjs",
         "viewer.html",

@@ -106,7 +106,7 @@ html, body {
   box-shadow: 0 6px 24px rgba(0,0,0,.45);
   flex-shrink: 0;
 }
-.pdf-page canvas { display: block; width: 100%; height: auto; }
+.pdf-page canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%; }
 .page-overlay { position: absolute; inset: 0; pointer-events: none; }
 .page-badge {
   position: absolute;
@@ -132,6 +132,7 @@ html, body {
   border-color: var(--brand);
   background: rgba(122,36,59,.13);
 }
+.vbox.approximate { visibility: hidden; }
 .pin {
   position: absolute;
   transform: translate(-50%, -50%);
@@ -154,6 +155,7 @@ html, body {
   background: var(--brand-dark);
   box-shadow: 0 0 0 3px rgba(122,36,59,.35), 0 2px 8px rgba(0,0,0,.45);
 }
+.pin.approximate { border-style: dashed; }
 
 /* Floating Bubble Launcher & Popover Window */
 .bubble-fab {

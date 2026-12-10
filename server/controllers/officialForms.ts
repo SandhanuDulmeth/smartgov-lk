@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { getFormMap } from '../../src/data/forms';
+import { formMapIds, getFormMap } from '../../src/data/forms';
+import type { FormMap } from '../../src/data/forms/schema';
 import { ApiError } from '../errors';
 
 /** `same`: the live official PDF is the one our guide was mapped on. `changed`: the office has replaced it. `fallback`: their site was unreachable, so our saved copy is served. */
@@ -26,6 +27,21 @@ async function readBundled(file: string) {
 }
 
 const sha = (b: Buffer) => createHash('sha256').update(b).digest('hex');
+
+let mapsByDigest: Promise<Map<string, FormMap>> | undefined;
+
+/** A filename or URL can refer to a different revision. Match the exact saved PDF bytes. */
+export async function findBundledFormMap(digest: string): Promise<FormMap | undefined> {
+  mapsByDigest ??= Promise.all(formMapIds.map(async (id) => {
+    try {
+      const map = await getFormMap(id);
+      return map ? [sha(await readBundled(map.file)), map] as const : undefined;
+    } catch {
+      return undefined;
+    }
+  })).then((entries) => new Map(entries.filter((entry) => entry !== undefined)));
+  return (await mapsByDigest).get(digest);
+}
 
 /** Fetches official form PDFs from the department's site (cached 6 h), so people always get the current form. */
 export function createOfficialForms(fetcher: typeof fetch = fetch, now = () => Date.now()) {

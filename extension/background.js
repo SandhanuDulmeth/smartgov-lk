@@ -119,14 +119,10 @@ async function contentGuideFor(payload) {
   const { language, backendUrl } = await getSettings();
   const digest = await sha256(JSON.stringify([
     payload.mode ?? 'auto',
-    payload.page?.host ?? '',
-    payload.page?.url ?? '',
-    payload.page?.headings ?? [],
-    payload.page?.selection ?? '',
-    payload.page?.textSnippet ?? '',
+    payload.page ?? {},
     payload.image?.data ?? '',
   ]));
-  const key = `content:v2:${language}:${digest}`;
+  const key = `content:v3:${language}:${digest}`;
   const cached = (await chrome.storage.session.get(key))[key];
   if (cached) return cached;
   if (pending.has(key)) return pending.get(key);
